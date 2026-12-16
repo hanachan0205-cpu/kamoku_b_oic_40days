@@ -2,6 +2,12 @@
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>過去問 40days</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0b7285">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="過去問40days">
 <style>
 
 :root{
@@ -596,5 +602,13 @@ window.FIREBASE_CONFIG = {
   });
 })();
 
+</script>
+<script>
+// PWA: service worker登録（https配信時のみ有効。file://等では何もしない）
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('sw.js').catch(function () {});
+  });
+}
 </script>
 </body></html>
