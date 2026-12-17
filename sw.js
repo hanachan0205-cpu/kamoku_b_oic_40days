@@ -1,6 +1,6 @@
 // 過去問 40days service worker
 // 更新時は VERSION を上げること（古いキャッシュは activate で削除される）
-const VERSION = 'past-exam-40days-v5';
+const VERSION = 'past-exam-40days-v6';
 const CORE = [
   './',
   './index.html',
