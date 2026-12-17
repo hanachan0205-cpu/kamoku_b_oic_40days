@@ -235,6 +235,14 @@ let answers={};try{answers=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){
 const store={get(k,d){try{const v=localStorage.getItem(k);return v===null?d:JSON.parse(v)}catch(e){return d}},
 set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 Object.defineProperty(window,'answers',{get:()=>answers,set:v=>{answers=v}});
+const SCORE_KEY='past40_lastScores';
+let lastScores={};try{lastScores=JSON.parse(localStorage.getItem(SCORE_KEY)||'{}')}catch(e){}
+if(!lastScores||typeof lastScores!=='object')lastScores={};
+Object.defineProperty(window,'lastScores',{get:()=>lastScores,set:v=>{lastScores=v}});
+/* 今回の挑戦。Dayを選び直すたびに selections はリセットされ、
+   10問すべて答えた時点で判定して lastScores[day] (前回の点数) を更新する。
+   answers (全体の回答記録・達成率・同期用) は完了時にだけ書き換える。 */
+let attempt=null;
 let view={day:null,mode:'quiz'};
 let achieveOpen=false;
 const MARKS=['ア','イ','ウ','エ'];
@@ -247,6 +255,7 @@ function dateFull(i){const wd=new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/To
 function esc(s){return String(s||'').replace(/\\n/g,'\n').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function imgSrc(v){if(!v)return '';return v.startsWith('data:')?v:'data:image/png;base64,'+v}
 function save(){store.set(KEY,answers)}
+function saveScores(){store.set(SCORE_KEY,lastScores)}
 function fmtExp(t){
   return String(t||'').split('\n').filter(x=>x.trim()).map(line=>{
     const m=line.match(/^(・[アイウエ]：?)(.*)$/);
@@ -254,11 +263,18 @@ function fmtExp(t){
     return '<span class="exp-line">'+esc(line)+'</span>';
   }).join('');
 }
-function dayStats(i){
-  const ids=DATA.days[i];let a=0,c=0;
-  ids.forEach(id=>{if(id in answers){a++;if(answers[id]===QMAP[id].answer)c++}});
-  return {a,c,t:ids.length};
+function lastScoreOf(i){
+  const v=lastScores[i];
+  return (v&&typeof v.score==='number')?v:null;
 }
+function attemptStats(i){
+  const ids=DATA.days[i];let a=0,c=0;
+  if(attempt&&attempt.day===i){
+    ids.forEach(id=>{if(id in attempt.selections){a++;if(attempt.selections[id]===QMAP[id].answer)c++}});
+  }
+  return {a,c,t:ids.length,completed:!!(attempt&&attempt.day===i&&attempt.completed)};
+}
+function startAttempt(i){attempt={day:i,selections:{},completed:false,score:null}}
 function dayFieldMix(i){
   let tech=0,mgmt=0;
   DATA.days[i].forEach(id=>{if(QMAP[id].field==='テクノロジ系')tech++;else mgmt++});
@@ -284,16 +300,17 @@ function renderHome(){
     h+='<details class="week" id="week-'+(w+1)+'"'+(w===curWeek?' open':'')+'><summary>第'+(w+1)+'週'
       +'<span class="wk-range">'+dateStr(from)+' 〜 '+dateStr(to-1)+'</span></summary><div class="day-rows">';
     for(let i=from;i<to;i++){
-      const s=dayStats(i),un=unlocked(i),done=s.a===s.t&&s.t>0;
+      const un=unlocked(i),last=lastScoreOf(i);
       const badge=!un?'<span class="badge lock">🔒 ロック中</span><span class="badge">'+dateStr(i)+' 07:00 JST 解放</span>'
-        :done?'<span class="badge done">完了 ✓ '+s.c+'/'+s.t+'</span>'
-        :'<span class="badge open">学習できます</span><span class="badge">'+s.a+'/'+s.t+' 問</span>';
+        :'<span class="badge open">学習できます</span>'
+          +(last?'<span class="badge phase">前回の点数 '+last.score+' / '+last.total+'</span>'
+                :'<span class="badge">前回の点数 未受験</span>');
       h+='<button type="button" class="day-row'+(un?'':' locked')+(i===today?' today':'')+'" data-day="'+i+'" id="dayrow-'+i+'"'
         +(un?' onclick="openDay('+i+')"':' disabled aria-disabled="true"')+'>'
         +'<span class="dnum">Day '+(i+1)+'</span><span class="dmain"><span class="dtitle">'
         +dateFull(i)+' ・ '+(i===39?'総復習（再利用の多い10問）':'過去問10問')+'</span>'
         +'<span class="dmeta">'+badge+'</span>'
-        +(un?'<span class="pbar"><i style="width:'+(s.t?s.a/s.t*100:0)+'%"></i></span>':'')
+        +(un?'<span class="pbar cbar"><i style="width:'+(last&&last.total?last.score/last.total*100:0)+'%"></i></span>':'')
         +'</span></button>';
     }
     h+='</div></details>';
@@ -329,24 +346,30 @@ function renderAchievePanel(){
   $('achieveCorrect').innerHTML=ch;
 }
 function renderDay(){
-  const i=view.day,ids=DATA.days[i],s=dayStats(i);
+  const i=view.day,ids=DATA.days[i],s=attemptStats(i),last=lastScoreOf(i);
   $('dayTitle').textContent='Day '+(i+1)+' ・ '+dateFull(i)+' — '+(i===39?'総復習（再利用の多い10問）':'過去問10問');
   $('daySummary').textContent=(i===39?'再利用の多い問題を集めた総復習です。':'直近3年の過去問から本番比率で厳選した10問です。')
-    +'（'+dayFieldMix(i)+'）解説モードでは全問の正解と解説を確認できます。';
+    +'（'+dayFieldMix(i)+'）1問ごとに判定され、10問すべて解くと正解数が得点として前回の点数に保存されます。'
+    +(last?'前回の点数は '+last.score+' / '+last.total+' です。':'')
+    +'解説モードでは全問の正解と解説を確認できます。';
   $('tabQuiz').setAttribute('aria-selected',view.mode==='quiz');
   $('tabStudy').setAttribute('aria-selected',view.mode==='exp');
   $('dayBar').style.width=(s.t?s.a/s.t*100:0)+'%';
-  $('dayScoreLabel').textContent='このDay：'+s.a+' / '+s.t+' 問回答 ・ 正解 '+s.c+' 問';
+  $('dayScoreLabel').textContent=s.completed
+    ?'このDay：'+s.a+' / '+s.t+' 問回答 ・ 正解 '+s.c+' 問 ・ 前回の点数として保存しました'
+    :'このDay：'+s.a+' / '+s.t+' 問回答 ・ 正解 '+s.c+' 問';
   const res=$('dayResult');
-  if(s.a===s.t&&s.t>0){
+  if(s.completed){
     const p=Math.round(s.c/s.t*100);
     res.innerHTML='<div class="result"><b>Day完了！ スコア '+s.c+' / '+s.t+'</b><p>正答率 '+p+'%。'
       +(p>=60?'合格ライン（60%）を超えました。この調子で続けましょう。':'合格ラインは60%です。解説モードで復習してから再挑戦しましょう。')
-      +'</p></div>';
+      +'<br>この点数がDay一覧の「前回の点数」になります。</p></div>';
   }else res.innerHTML='';
   let h='';
   ids.forEach((id,n)=>{
-    const q=QMAP[id],a=answers[id],show=view.mode==='exp'||a!==undefined;
+    const q=QMAP[id];
+    const a=(attempt&&attempt.day===i)?attempt.selections[id]:undefined;
+    const show=view.mode==='exp'||a!==undefined;
     h+='<article class="card q-card" data-q-index="'+n+'"><div class="q-head"><span class="q-num">問 '+(n+1)+' / '+ids.length+'</span>'
       +'<span class="badge">'+esc(q.field)+'</span><span class="badge">'+esc(q.genre)+'</span></div>';
     if(q.q1)h+='<p class="q-text">'+esc(q.q1)+'</p>';
@@ -363,11 +386,10 @@ function renderDay(){
     h+='</div>';
     if(show){
       const ok=a===q.answer;
-      h+='<div class="feedback '+(a===undefined||ok?'ok':'ng')+'"><span class="verdict">'
-        +(a===undefined?'正解は '+MARKS[q.answer]+' です。':ok?'正解！':'不正解… 正解は '+MARKS[q.answer]+' です。')+'</span>'
+      h+='<div class="feedback '+(view.mode==='exp'||ok?'ok':'ng')+'"><span class="verdict">'
+        +(view.mode==='exp'?'正解は '+MARKS[q.answer]+' です。':ok?'正解！':'不正解… 正解は '+MARKS[q.answer]+' です。')+'</span>'
         +(q.exp?'<p><b>解説：</b>'+fmtExp(q.exp)+'</p>':'')
         +(q.url?'<div class="exp-link"><a href="'+q.url+'" target="_blank" rel="noopener">外部サイトの解説も見る</a></div>':'')
-        +(view.mode==='quiz'&&a!==undefined?'<button type="button" class="btn retry-btn" onclick="retry(\''+id+'\','+n+')">もう一度解く</button>':'')
         +'</div>';
     }
     h+='<p class="src">出典：'+esc(q.source)+'</p></article>';
@@ -423,16 +445,32 @@ function switchMode(mode){
     if(!userMoved)restoreAnchor(anchor);
   },400);
 }
-function openDay(i){if(!unlocked(i))return;view.day=i;view.mode='quiz';achieveOpen=false;render();window.scrollTo(0,0)}
-function answer(id,ci,n){
-  if(view.mode==='exp')return;
-  answers[id]=ci;save();renderDay();
-  const cards=document.querySelectorAll('#quizList > .q-card');
-  if(cards[n])cards[n].scrollIntoView({block:'center'});
+function openDay(i){if(!unlocked(i))return;view.day=i;view.mode='quiz';achieveOpen=false;startAttempt(i);render();window.scrollTo(0,0)}
+function finalizeAttempt(){
+  const i=attempt.day,ids=DATA.days[i];let c=0;
+  ids.forEach(id=>{
+    answers[id]=attempt.selections[id];
+    if(attempt.selections[id]===QMAP[id].answer)c++;
+  });
+  attempt.completed=true;attempt.score=c;
+  lastScores[i]={score:c,total:ids.length,at:Date.now()};
+  saveScores();save();
 }
-function retry(id,n){
-  const anchor=captureAnchor();
-  delete answers[id];save();renderDay();restoreAnchor(anchor);
+function answer(id,ci,n){
+  if(view.mode==='exp'||view.day===null)return;
+  if(!attempt||attempt.day!==view.day)startAttempt(view.day);
+  if(attempt.completed||id in attempt.selections)return;
+  attempt.selections[id]=ci;
+  if(Object.keys(attempt.selections).length>=DATA.days[view.day].length)finalizeAttempt();
+  renderDay();
+  if(attempt.completed){
+    const res=$('dayResult');
+    if(res&&res.scrollIntoView)res.scrollIntoView({block:'center'});
+  }
+}
+function resetAttempt(){
+  if(view.day===null)return;
+  startAttempt(view.day);view.mode='quiz';renderDay();window.scrollTo(0,0);
 }
 $('backBtn').onclick=()=>{view.day=null;achieveOpen=false;render();window.scrollTo(0,0)};
 $('tabQuiz').onclick=()=>switchMode('quiz');
@@ -450,8 +488,15 @@ $('todayStudyBtn').onclick=()=>{
     setTimeout(()=>row.classList.remove('jump-highlight'),2400);
   },30));
 };
-$('resetAllBtn').onclick=()=>{if(confirm('全体の回答記録をリセットしますか？')){answers={};save();render()}};
-$('resetDayBtn').onclick=()=>{if(confirm('解答をリセットしますか？')){DATA.days[view.day].forEach(id=>delete answers[id]);save();renderDay()}};
+$('resetAllBtn').onclick=()=>{
+  if(!confirm('全体の回答記録と前回の点数をリセットしますか？'))return;
+  answers={};save();
+  Object.keys(lastScores).forEach(k=>{lastScores[k]={score:null,total:10,at:Date.now()}});
+  saveScores();attempt=null;render();
+};
+$('resetDayBtn').onclick=()=>{
+  if(confirm('解答をリセットして最初から解き直しますか？（前回の点数は、10問解き終えるまでそのまま残ります）'))resetAttempt();
+};
 window.renderAll=render;
 render();
 setInterval(()=>{if(view.day===null)renderHome()},30000);
@@ -495,7 +540,8 @@ window.FIREBASE_CONFIG = {
      onSnapshot で他デバイスの変更を即時反映する。
    - マージ方針: 回答済みを優先して統合 (union)。
      同じ問題で値が違う場合は更新時刻の新しい方、
-     「もう一度解く/リセット」の削除は tombstone 時刻で伝播する。 */
+     「全体リセット」の削除は tombstone 時刻で伝播する。
+     前回の点数 (past40_lastScores) はDayごとに at の新しい方を採用する。 */
 (function(){
   "use strict";
   var SYNC_I18N = {
@@ -597,6 +643,7 @@ window.FIREBASE_CONFIG = {
     if (!docRef) return;
     var payload = {
       answers: JSON.parse(JSON.stringify(window.answers || {})),
+      lastScores: JSON.parse(JSON.stringify(window.lastScores || {})),
       meta: JSON.parse(JSON.stringify(meta)),
       updatedAt: firebase.firestore.FieldValue.serverTimestamp()
     };
@@ -609,7 +656,9 @@ window.FIREBASE_CONFIG = {
   var origSet = store.set.bind(store);
   store.set = function(k, v){
     origSet(k, v);
-    if (k !== "past40_answers" || suppressHook) return;
+    if (suppressHook) return;
+    if (k === "past40_lastScores"){ schedulePush(); return; }
+    if (k !== "past40_answers") return;
     var now = Date.now();
     var cur = v || {};
     Object.keys(cur).forEach(function(key){
@@ -629,7 +678,35 @@ window.FIREBASE_CONFIG = {
     schedulePush();
   };
 
-  function mergeRemote(remoteAnswers, remoteMeta){
+  function stableDeep(o){
+    if (o === null || typeof o !== "object") return JSON.stringify(o);
+    if (Array.isArray(o)) return "[" + o.map(stableDeep).join(",") + "]";
+    return "{" + Object.keys(o).sort().map(function(k){
+      return JSON.stringify(k) + ":" + stableDeep(o[k]);
+    }).join(",") + "}";
+  }
+  function mergeScores(remoteScores){
+    remoteScores = remoteScores || {};
+    var localScores = window.lastScores || {};
+    var mergedScores = {}, scoreKeys = {};
+    [localScores, remoteScores].forEach(function(o){
+      Object.keys(o).forEach(function(k){ scoreKeys[k] = 1; });
+    });
+    Object.keys(scoreKeys).forEach(function(k){
+      var l = localScores[k], r = remoteScores[k];
+      if (l && r) mergedScores[k] = ((r.at || 0) >= (l.at || 0)) ? r : l;
+      else mergedScores[k] = l || r;
+    });
+    if (stableDeep(mergedScores) !== stableDeep(localScores)){
+      suppressHook = true;
+      window.lastScores = mergedScores;
+      origSet("past40_lastScores", mergedScores);
+      suppressHook = false;
+      if (typeof window.renderAll === "function") window.renderAll();
+    }
+    if (stableDeep(mergedScores) !== stableDeep(remoteScores)) schedulePush();
+  }
+  function mergeRemote(remoteAnswers, remoteMeta, remoteScores){
     remoteAnswers = remoteAnswers || {};
     remoteMeta = remoteMeta || { t: {}, del: {} };
     var rt = remoteMeta.t || {}, rdel = remoteMeta.del || {};
@@ -673,6 +750,7 @@ window.FIREBASE_CONFIG = {
       prevAnswers = JSON.parse(JSON.stringify(window.answers || {}));
     }
     if (remoteChanged) schedulePush();
+    mergeScores(remoteScores);
   }
 
   /* SDKはindex.html内にインライン埋め込み済み（CDN読み込みなし） */
@@ -705,7 +783,7 @@ window.FIREBASE_CONFIG = {
                    .collection("apps").doc("past-exam-40days");
         unsub = docRef.onSnapshot(function(snap){
           var data = snap.exists ? (snap.data() || {}) : {};
-          mergeRemote(data.answers || {}, data.meta || { t: {}, del: {} });
+          mergeRemote(data.answers || {}, data.meta || { t: {}, del: {} }, data.lastScores || {});
           if (state !== "signedIn"){ state = "signedIn"; renderSyncUI(); }
         }, function(e){
           state = "error"; errorMsg = (e && e.code) || String(e); renderSyncUI();
